@@ -352,6 +352,18 @@ def test_auto_commit_blocked_when_markers_remain(tmp_path):
     assert not result.brief_path.exists()  # 任务文件被代为清理
 
 
+def test_manifest_port_follows_live_config(tmp_path):
+    """用户改了 global_config.yaml 端口后，清单端口以活配置为准（渲染参照不脱节）。"""
+    project = _make_project(tmp_path)  # 默认端口渲染（清单 backend_port=None）
+    config = project / "configs/global_config.yaml"
+    config.write_text("ports:\n  backend: 9999\n  frontend: 10000\n", encoding="utf-8")
+    _git(project, "add", ".")
+    _git(project, "commit", "-q", "-m", "改端口")
+
+    manifest, _ = load_or_infer(project)
+    assert manifest["backend_port"] == 9999  # 跟随活配置，而非清单里的 None
+
+
 def test_add_refuses_dirty_worktree(tmp_path):
     project = _make_project(tmp_path)
     (project / "backend/main.py").write_text("# dirty\n", encoding="utf-8")

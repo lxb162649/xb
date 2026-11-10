@@ -263,6 +263,24 @@ class FeishuAuth:
             raise RuntimeError(f"通讯录接口 code={result.get('code')}: {result.get('msg', '')[:150]}")
         return (result.get("data") or {}).get("user") or {}
 
+    def _contact_get_department_name(self, token: str, open_department_id: str) -> str:
+        """部门名称兜底：department_path 权限在部分租户后台不存在（拿不到完整路径），
+        用 department_ids 换部门名称接口取个名字（需 contact:department.base:readonly）。
+        权限未开通/接口失败返回空串，名片对应行不显示。"""
+        req = urllib.request.Request(
+            f"{self.base_url}/open-apis/contact/v3/departments/{open_department_id}"
+            "?department_id_type=open_department_id",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                result = json.loads(resp.read())
+        except Exception:
+            return ""
+        if result.get("code") != 0:
+            return ""
+        return ((result.get("data") or {}).get("department") or {}).get("name", "")
+
     def get_profile(self, token: str) -> dict | None:
         """名片信息（带 1h 缓存）。权限未开通的字段返回空串，前端跳过不显示。
 
@@ -300,15 +318,19 @@ class FeishuAuth:
         if u is None:
             logger.info(f"通讯录名片获取失败（权限未开通则字段为空）: {last_err}")
         else:
-            # 部门完整路径（"LEO / 机器人"），需 department_path 权限且
-            # 仅用户身份可拿；应用身份拿不到时退回空（department_ids 只有 ID 没法显示）
+            # 部门完整路径（"LEO / 机器人"）需 department_path 权限（部分租户后台
+            # 没有该权限）；拿不到时用 department_ids 换部门名称接口兜底显示部门名
             dept_path = " / ".join(
                 (d.get("department_name") or {}).get("name", "")
                 for d in u.get("department_path") or []
-            )
+            ).strip(" /")
+            if not dept_path:
+                dept_ids = u.get("department_ids") or []
+                if dept_ids:
+                    dept_path = self._contact_get_department_name(used_token, dept_ids[0])
             profile = {
                 "job_title": u.get("job_title", ""),
-                "department": dept_path.strip(" /"),
+                "department": dept_path,
                 "enterprise_email": u.get("enterprise_email", ""),
                 "email": u.get("email", ""),
                 "employee_no": u.get("employee_no", ""),

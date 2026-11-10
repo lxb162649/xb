@@ -39,7 +39,7 @@
    |---|---|
    | 职务 / 企业邮箱 / 城市 / 工号 | `contact:user.employee:readonly` |
    | 部门 / 直属上级 | `contact:user.department:readonly` |
-   | 部门完整路径（如「LEO / 机器人」） | `contact:user.department_path:readonly`（且管理后台字段展示需开启部门完整结构） |
+   | 部门名称（兜底） | `contact:department.base:readonly`（department_path 权限在部分租户后台不存在，此时用 department_ids 换部门名称接口兜底显示） |
    | 个人邮箱 | `contact:user.email:readonly` |
 
    手机号等敏感字段本项目不获取，**不要**开 `contact:user.phone:readonly`。
@@ -48,9 +48,8 @@
    用户身份时，该用户才需重新登录。
 
    **权限开不了也没关系**：名片按"缺啥字段藏哪行"容错——比如
-   `contact:user.employee:readonly`（职务/工号）需要管理员审批、
-   `contact:user.department_path:readonly` 在部分企业定制版后台不存在，
-   这些开不了时对应行直接不显示，只影响名片丰富度，不影响登录与基础使用；
+   `contact:user.employee:readonly`（职务/工号）需要管理员审批，
+   开不了时对应行直接不显示，只影响名片丰富度，不影响登录与基础使用；
 5. **创建版本并发布**，等管理员审核通过——只配置不发布 = 没生效
    （权限和白名单配置都要随版本发布才生效）。
 

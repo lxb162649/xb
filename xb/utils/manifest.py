@@ -123,12 +123,21 @@ def infer_manifest(project_dir: Path) -> dict:
 
 
 def load_or_infer(project_dir: Path) -> tuple[dict, bool]:
-    """返回 (清单, 是否为推断结果)。"""
+    """返回 (清单, 是否为推断结果)。
+
+    端口以活配置 configs/global_config.yaml 为准（yaml 是端口的 single
+    source of truth）：用户改端口后清单里的记录会过时，渲染参照模板必须
+    跟随活配置，否则参照与项目脱节。
+    """
     manifest = load_manifest(project_dir)
-    if manifest is not None:
-        manifest.setdefault("features", [])
-        return manifest, False
-    return infer_manifest(project_dir), True
+    inferred = manifest is None
+    if inferred:
+        manifest = infer_manifest(project_dir)
+    manifest.setdefault("features", [])
+    live_port = _read_backend_port(project_dir)
+    if live_port is not None:
+        manifest["backend_port"] = live_port
+    return manifest, inferred
 
 
 def render_flags(manifest: dict) -> dict:
