@@ -16,7 +16,7 @@ from .add import _files_group, _maybe_invoke_ai
 console = Console()
 
 
-def _print_result(result) -> None:
+def _print_result(result, will_commit: bool = False) -> None:
     title = "xb sync" + ("（预览）" if result.dry_run else "")
     lines = []
 
@@ -86,7 +86,10 @@ def _print_result(result) -> None:
         lines.append(f"[bold cyan]裁决任务 → {result.brief_path.name}[/bold cyan]")
         lines.append("[dim]AI 助手读取该文件完成合并；完成后再装依赖、验证、提交[/dim]")
     elif not no_changes:
-        lines.append("[dim]git diff 审查 → ./dev.py start 验证 → git commit[/dim]")
+        if will_commit:
+            lines.append("[dim]校验通过后自动提交（--no-commit 可关闭）[/dim]")
+        else:
+            lines.append("[dim]git diff 审查 → ./dev.py start 验证 → git commit[/dim]")
 
     console.print(Panel.fit("\n".join(lines), title=title, border_style="cyan", padding=(0, 1)))
 
@@ -105,12 +108,13 @@ def _print_result(result) -> None:
     help="升级后自动启动开发环境验证（探测后端健康端点，完成自动停止）",
 )
 @click.option(
-    "--commit",
-    is_flag=True,
-    default=False,
-    help="完成后自动 git 提交（有冲突时等 AI 裁决完、校验标记清零才提交）",
+    "--commit/--no-commit",
+    default=True,
+    help="完成后自动 git 提交（默认开启；有冲突时等 AI 裁决完、校验标记清零才提交）",
 )
-def sync(dry_run: bool, force: bool, skip_install: bool, no_ai: bool, verify: bool, commit: bool):
+def sync(
+    dry_run: bool, force: bool, skip_install: bool, no_ai: bool, verify: bool, commit: bool
+):
     """
     把老项目的模板/基建升级到当前 xb 版本（特性开关不变）
 
@@ -147,7 +151,7 @@ def sync(dry_run: bool, force: bool, skip_install: bool, no_ai: bool, verify: bo
         console.print(f"[red]✗[/red] {e}")
         raise click.Abort() from None
 
-    _print_result(result)
+    _print_result(result, will_commit=commit and not result.dry_run)
 
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")

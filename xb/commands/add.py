@@ -48,7 +48,7 @@ def _files_group(lines, label, count, items, style):
     lines.append("")
 
 
-def _print_result(result, spec) -> None:
+def _print_result(result, spec, will_commit: bool = False) -> None:
     title = f"xb add {spec.name}" + ("（预览）" if result.dry_run else "")
     lines = []
 
@@ -105,7 +105,10 @@ def _print_result(result, spec) -> None:
         lines.append(f"[bold cyan]裁决任务 → {result.brief_path.name}[/bold cyan]")
         lines.append("[dim]AI 助手读取该文件完成合并；完成后再装依赖、验证、提交[/dim]")
     else:
-        lines.append("[dim]git diff 审查 → ./dev.py start 验证 → git commit[/dim]")
+        if will_commit:
+            lines.append("[dim]校验通过后自动提交（--no-commit 可关闭）[/dim]")
+        else:
+            lines.append("[dim]git diff 审查 → ./dev.py start 验证 → git commit[/dim]")
 
     console.print(Panel.fit("\n".join(lines), title=title, border_style="cyan", padding=(0, 1)))
 
@@ -173,10 +176,9 @@ def _maybe_invoke_ai(project_root: Path, result, no_ai: bool) -> None:
     help="添加后自动启动开发环境验证（探测后端健康端点与特性路由，完成自动停止）",
 )
 @click.option(
-    "--commit",
-    is_flag=True,
-    default=False,
-    help="完成后自动 git 提交（有冲突时等 AI 裁决完、校验标记清零才提交）",
+    "--commit/--no-commit",
+    default=True,
+    help="完成后自动 git 提交（默认开启；有冲突时等 AI 裁决完、校验标记清零才提交）",
 )
 def add(
     feature: str | None,
@@ -239,7 +241,7 @@ def add(
         console.print(f"[red]✗[/red] {e}")
         raise click.Abort() from None
 
-    _print_result(result, spec)
+    _print_result(result, spec, will_commit=commit and not result.dry_run)
 
     if not result.dry_run and inferred:
         console.print("[green]→[/green] 已补写 .xb.json 项目清单")
