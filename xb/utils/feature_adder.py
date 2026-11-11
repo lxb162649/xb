@@ -806,9 +806,12 @@ def _first_commit(project_dir: Path):
     if proc.returncode != 0 or not roots:
         raise AddError("仓库没有任何 commit，无法确定 init 时的模板基准")
     root = roots[-1]  # 多个 root 时取最老的
+    # core.quotepath=false：默认 ls-tree 把中文等非 ASCII 文件名转义成
+    # "docs/\351\243\236..." 的引用形式，永远匹配不上真实路径，会被误判为
+    # "不在首个 commit"（docs/飞书登录说明.md 就是这样被冤枉的）
     files = set(
         subprocess.run(
-            ["git", "ls-tree", "-r", "--name-only", root],
+            ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", root],
             cwd=project_dir,
             capture_output=True,
             text=True,
@@ -870,25 +873,42 @@ def _cache_base(project_dir: Path):
     return set(files), read
 
 
-def _write_template_cache(project_dir: Path, theirs_dir: Path) -> None:
-    """把本次 theirs 渲染树快照为下次 sync 的基准（git 忽略，丢了退回首个 commit）。"""
+def _write_template_cache(
+    project_dir: Path, theirs_dir: Path, exclude: set[str] | None = None
+) -> None:
+    """把本次 theirs 渲染树快照为下次 sync 的基准（git 忽略，丢了退回首个 commit）。
+
+    exclude：本次被跳过的文件（无基准/二进制等未实际落地的）不进缓存——
+    进了缓存等于宣称"已同步到新模板"，跳过就会变成永久跳过。
+    """
     cache_dir = project_dir / SYNC_CACHE_DIR
     if cache_dir.exists():
         shutil.rmtree(cache_dir)
     for relpath, src in _tree_files(theirs_dir).items():
+        if exclude and relpath in exclude:
+            continue
         dest = cache_dir / relpath
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
 
 
 def compute_sync_actions(
-    project_dir: Path, theirs_dir: Path, work: Path, base_files: set[str], read_base
+    project_dir: Path,
+    theirs_dir: Path,
+    work: Path,
+    base_files: set[str],
+    read_base,
+    *,
+    base_is_template: bool = False,
 ) -> list[FileAction]:
-    """sync 差分：base=首个 commit（旧模板），theirs=当前 xb 同特性渲染。
+    """sync 差分：base=上次同步缓存或首个 commit，theirs=当前 xb 同特性渲染。
 
     - 模板未演进的文件（theirs == base）一律不碰，用户改动天然保留
     - 用户从未碰过的文件（ours == base）直接快进升级（ff）
-    - 模板新增文件直接落地；模板删除的文件仅在用户未碰过时删除
+    - 模板新增文件直接落地
+    - 模板删除的文件仅在基准是纯模板渲染（缓存）且用户未碰过时才删——
+      首个 commit 可能混入用户自己的文件（init 时一并提交的工具/文档），
+      不能当模板删除依据（误删过 .markdown-collab/.mcp-server.json）
     """
     actions: list[FileAction] = []
     theirs_files = _tree_files(theirs_dir)
@@ -965,7 +985,7 @@ def compute_sync_actions(
                 continue
             actions.append(FileAction(relpath, "merge"))
 
-    # 模板删除的文件
+    # 模板删除的文件：仅基准是纯模板渲染（缓存）时可信
     for relpath in sorted(base_files - set(theirs_files)):
         if (
             relpath == ".xb.json"
@@ -978,6 +998,8 @@ def compute_sync_actions(
         dest = project_dir / relpath
         if not dest.exists():
             continue
+        if not base_is_template:
+            continue  # 首个 commit 可能混入用户文件，保守不删
         base_bytes = read_base(relpath)
         if base_bytes is not None and dest.read_bytes() == base_bytes:
             actions.append(FileAction(relpath, "delete"))
@@ -1008,8 +1030,10 @@ def run_sync(
     cached = _cache_base(project_dir)
     if cached is not None:
         base_files, read_base = cached
+        base_is_template = True  # 缓存是纯模板渲染快照，删除判定可信
     else:
         base_files, read_base = _first_commit(project_dir)
+        base_is_template = False  # 首个 commit 可能混入用户文件，不可作删除依据
 
     result = AddResult(feature="sync", dry_run=dry_run)
     result.synced_from = manifest.get("xb_version")
@@ -1019,7 +1043,35 @@ def run_sync(
         work = Path(tmp)
         theirs_dir = work / "theirs"
         _render_tree(theirs_dir, manifest, extra_flag=None)
-        actions = compute_sync_actions(project_dir, theirs_dir, work, base_files, read_base)
+        actions = compute_sync_actions(
+            project_dir, theirs_dir, work, base_files, read_base, base_is_template=base_is_template
+        )
+
+        # 未对齐文件跟踪：无基准跳过的文件记入清单，每次 sync 持续提示；
+        # 用户/AI 对齐（内容与模板一致）或被正常合并后自动消除
+        unresolved = set(manifest.get("unresolved_files") or [])
+        actioned = {a.relpath for a in actions}
+        theirs_files = _tree_files(theirs_dir)
+        for action in actions:
+            if action.kind == "skip" and "无模板基准" in action.note:
+                unresolved.add(action.relpath)
+        for relpath in sorted(unresolved):
+            if relpath in actioned and any(
+                a.relpath == relpath and a.kind != "skip" for a in actions
+            ):
+                unresolved.discard(relpath)  # 已有基准并参与合并，进入正常轨道
+                continue
+            dest = project_dir / relpath
+            theirs_path = theirs_files.get(relpath)
+            if dest.exists() and theirs_path and dest.read_bytes() == theirs_path.read_bytes():
+                unresolved.discard(relpath)  # 已对齐（人工/AI 比对完成）
+            elif relpath not in actioned:
+                actions.append(
+                    FileAction(
+                        relpath, "skip", "历史无基准文件，仍未与模板对齐（可让 AI 比对合并）"
+                    )
+                )
+        manifest["unresolved_files"] = sorted(unresolved)
 
         if dry_run:
             predicted = set(_predict_conflicts(project_dir, actions, work))
@@ -1044,7 +1096,8 @@ def run_sync(
         _require_ai_if_needed(_predict_conflicts(project_dir, actions, work), [])
 
         _apply_actions(project_dir, actions, work, result)
-        _write_template_cache(project_dir, theirs_dir)  # 下次 sync 的精确基准
+        # 下次 sync 的精确基准
+        _write_template_cache(project_dir, theirs_dir)
 
     if result.conflicts:
         result.brief_path = _write_merge_brief(

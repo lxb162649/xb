@@ -46,8 +46,9 @@ def _synthetic_project(tmp_path: Path, files: dict[str, str]) -> Path:
     return project
 
 
-def _compute(project, theirs_files: dict[str, str], tmp_path):
-    """直接驱动 sync 差分：theirs 用合成目录。"""
+def _compute(project, theirs_files: dict[str, str], tmp_path, base_is_template=True):
+    """直接驱动 sync 差分：theirs 用合成目录（base_is_template 默认 True，
+    合成场景里首个 commit 就是纯模板）。"""
     import tempfile
 
     from xb.utils.feature_adder import _first_commit
@@ -59,7 +60,12 @@ def _compute(project, theirs_files: dict[str, str], tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     base_files, read_base = _first_commit(project)
-    return compute_sync_actions(project, theirs, work, base_files, read_base), work
+    return (
+        compute_sync_actions(
+            project, theirs, work, base_files, read_base, base_is_template=base_is_template
+        ),
+        work,
+    )
 
 
 # ---------------------------------------------------------------- 真实模板：无演进 noop
@@ -381,6 +387,67 @@ def test_sync_partially_integrated_merges_without_duplication(tmp_path):
     assert 'app.include_router(logs_router, prefix="/api")' in text  # 缺口补上
     assert "mybiz_router" in text  # 业务保留
     compile(text, "main.py", "exec")
+
+
+def test_sync_never_deletes_with_first_commit_base(tmp_path):
+    """首个 commit 可能混入用户自己的文件（如 .markdown-collab 工具配置），
+    不能当模板删除依据——只有缓存基准（纯模板渲染）才允许删除。"""
+    project = _synthetic_project(tmp_path, {"a.py": "x\n", ".markdown-collab/mcp.json": "{}\n"})
+    # 模板从没有过这个文件（theirs 里没有），但它在首个 commit 里
+    actions, _ = _compute(project, {"a.py": "x\n"}, tmp_path, base_is_template=False)
+    assert not actions  # 不删、不提示，静默保留
+    assert (project / ".markdown-collab/mcp.json").exists()
+
+
+def test_first_commit_chinese_filenames_recognized(tmp_path):
+    """regression：git ls-tree 默认把中文文件名转义成 \\351 形式，导致
+    docs/飞书登录说明.md 被误判"不在首个 commit"而无基准跳过。
+    必须 core.quotepath=false。"""
+    project = _make_project(tmp_path, enable_feishu_auth=True)  # 生成中文文档
+    doc = "docs/飞书登录说明.md"
+    assert (project / doc).exists()
+    from xb.utils.feature_adder import _first_commit
+
+    base_files, read_base = _first_commit(project)
+    assert doc in base_files  # 不加 quotepath=false 这里就匹配不上
+    assert read_base(doc) is not None
+
+
+def test_unresolved_files_lifecycle(tmp_path):
+    """无基准文件：记入清单持续提示 → 对齐后自动消除。"""
+    project = _make_project(tmp_path)  # 无 auth → 首个 commit 没有飞书登录文档
+    doc = project / "docs/飞书登录说明.md"
+    doc.parent.mkdir(exist_ok=True)
+    doc.write_text("# 我自己写的旧版\n", encoding="utf-8")
+    _git(project, "add", ".")
+    _git(project, "commit", "-q", "-m", "后加的文档")
+
+    # 清单打开 feishu-auth → 本次 theirs 含该文档，首个 commit 没有 → 无基准跳过
+    manifest = load_manifest(project)
+    manifest["features"] = ["feishu-auth"]
+    save_manifest(project, manifest)
+    _git(project, "add", ".")
+    _git(project, "commit", "-q", "-m", "开 auth")
+    first = _sync(project)
+    assert any(s.relpath == "docs/飞书登录说明.md" for s in first.skipped)
+    assert "docs/飞书登录说明.md" in load_manifest(project)["unresolved_files"]
+    _git(project, "add", ".")
+    _git(project, "commit", "-q", "-m", "sync")
+
+    # 次轮：仍未对齐 → 继续提示（不会静默吞掉）
+    second = _sync(project)
+    assert any(s.relpath == "docs/飞书登录说明.md" for s in second.skipped)
+
+    # 用户对齐（与模板一致）后 → 提示消除
+    doc.write_text(
+        (project / ".xb/cache/docs/飞书登录说明.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    _git(project, "add", ".")
+    _git(project, "commit", "-q", "-m", "对齐")
+    third = _sync(project)
+    assert not any(s.relpath == "docs/飞书登录说明.md" for s in third.skipped)
+    assert "docs/飞书登录说明.md" not in load_manifest(project)["unresolved_files"]
 
 
 def test_increment_integrated_replace_semantics():
