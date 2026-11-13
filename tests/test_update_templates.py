@@ -92,6 +92,7 @@ def test_download_without_range_uses_single_stream(monkeypatch, render_project, 
     managers.path_manager = Mock()
     monkeypatch.setitem(sys.modules, "managers", managers)
     target = render_project("updatable_app", enable_update=True)
+    monkeypatch.syspath_prepend(str(target / "backend"))
     namespace = runpy.run_path(str(target / "backend" / "services" / "feishu_client.py"))
 
     class FakeResponse:

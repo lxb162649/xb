@@ -1,0 +1,77 @@
+"""飞书传输共用连接池；保留 Request/read/HTTPError 调用约定。
+
+连接池可跨线程复用。只自动跟随重定向，不自动重试写请求，避免重复记录/消息。
+"""
+import atexit
+import io
+import threading
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import getproxies, proxy_bypass
+
+import urllib3
+from urllib3.util import Retry, Timeout
+
+_lock = threading.Lock()
+_pools = {}
+_redirects = Retry(total=5, connect=0, read=0, redirect=5, status=0, other=0,
+                   raise_on_status=False, respect_retry_after_header=False)
+
+
+class _Response:
+    def __init__(self, response):
+        self._response = response
+        self.status = response.status
+        self.headers = response.headers
+
+    def read(self, size=None):
+        return self._response.read(size, decode_content=False)
+
+    def close(self):
+        # 未读完的响应先关 socket，再归还池槽位，避免长期占满连接池。
+        self._response.close()
+        self._response.release_conn()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
+
+
+def urlopen(request, timeout=30):
+    """支持系统 HTTP(S) 代理和 no_proxy；响应由调用方关闭。"""
+    url = request.full_url
+    parsed = urlsplit(url)
+    proxy = None if proxy_bypass(parsed.netloc) else getproxies().get(parsed.scheme)
+    with _lock:
+        if proxy not in _pools:
+            options = dict(num_pools=8, maxsize=8, block=True)
+            _pools[proxy] = (urllib3.ProxyManager(proxy, **options) if proxy
+                             else urllib3.PoolManager(**options))
+        pool = _pools[proxy]
+    headers = dict(request.header_items())
+    # Range 的字节区间必须与实际落盘字节一致。
+    headers.setdefault("Accept-Encoding", "identity")
+    response = _Response(pool.request(
+        request.get_method(), url, body=request.data, headers=headers,
+        preload_content=False, decode_content=False, retries=_redirects,
+        timeout=Timeout(connect=min(timeout, 10), read=timeout), pool_timeout=timeout,
+    ))
+    if response.status >= 400:
+        try:
+            body = response.read()
+        finally:
+            response.close()
+        raise HTTPError(url, response.status, "HTTP request failed", response.headers, io.BytesIO(body))
+    return response
+
+
+def close_pools():
+    with _lock:
+        for pool in _pools.values():
+            pool.clear()
+        _pools.clear()
+
+
+atexit.register(close_pools)

@@ -123,6 +123,15 @@ class TemplateEngine:
                 context,
             )
 
+        if (
+            context["enable_update"]
+            or context["enable_feishu_notify"]
+            or context["enable_feishu_bitable"]
+        ):
+            self._render_template(
+                "backend/feishu_http.py.j2", backend_dir / "feishu_http.py", context
+            )
+
         if context["enable_update"]:
             update_dir = backend_dir / "api" / "update"
             update_dir.mkdir(exist_ok=True)

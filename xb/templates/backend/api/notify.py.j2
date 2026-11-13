@@ -14,7 +14,7 @@ router = APIRouter()
 
 
 @router.post("/notify/test", summary="飞书通道自测：kind=notify 发测试卡片 / kind=bitable 写测试记录")
-async def test_notify(payload: dict | None = None):
+def test_notify(payload: dict | None = None):
     payload = payload or {}
     kind = payload.get("kind", "notify")
 

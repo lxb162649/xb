@@ -16,21 +16,28 @@
 """
 import json
 import time
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from feishu_http import urlopen
 from managers import get_logger, path_manager
 
 logger = get_logger(__name__)
 
 BASE_URL = "https://open.feishu.cn/open-apis"
 
+# 多次通知共用上传线程，限制同时上传数；消息仍按附件输入顺序发送。
+_attachment_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="feishu-attachment")
+
 
 class FeishuNotifier:
     """飞书群通知器：webhook 优先，自建应用兜底，都没配则静默跳过。"""
 
     def __init__(self):
+        self._token_lock = threading.Lock()
         self._token = ""
         self._token_expires = 0.0
 
@@ -104,9 +111,10 @@ class FeishuNotifier:
         if self.mode != "app":
             return False
         ok = self.notify(text) if text else True
-        for f in files:
+        uploads = [(f, _attachment_pool.submit(self._upload_im_file, f)) for f in files]
+        for f, future in uploads:
             try:
-                file_key = self._upload_im_file(f)
+                file_key = future.result()
                 self._app_send_message("file", json.dumps({"file_key": file_key}))
             except Exception as e:
                 logger.warning(f"飞书文件发送失败 {f.name}: {e}")
@@ -121,13 +129,17 @@ class FeishuNotifier:
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urlopen(req, timeout=10) as resp:
             result = json.loads(resp.read())
         if result.get("code") not in (0, None):
             raise RuntimeError(f"webhook 返回错误: {result}")
 
     # ---- 自建应用模式 ----
     def _get_tenant_token(self) -> str:
+        with self._token_lock:
+            return self._refresh_tenant_token()
+
+    def _refresh_tenant_token(self) -> str:
         if self._token and time.time() < self._token_expires:
             return self._token
         req = urllib.request.Request(
@@ -135,7 +147,7 @@ class FeishuNotifier:
             data=json.dumps({"app_id": self.app_id, "app_secret": self.app_secret}).encode(),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urlopen(req, timeout=10) as resp:
             result = json.loads(resp.read())
         if result.get("code") != 0:
             raise RuntimeError(f"获取 tenant_access_token 失败: {result}")
@@ -153,7 +165,7 @@ class FeishuNotifier:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urlopen(req, timeout=30) as resp:
                 result = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")

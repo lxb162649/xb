@@ -12,6 +12,9 @@ dependencies = [
 [% endif %]
     "loguru==0.7.3",
     "pyyaml==6.0.2",
+[% if enable_update or enable_feishu_notify or enable_feishu_bitable %]
+    "urllib3>=2.2,<3",
+[% endif %]
 [% if enable_terminal %]
     "pywinpty==2.0.15; sys_platform == 'win32'",
 [% endif %]

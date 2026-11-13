@@ -23,6 +23,20 @@ from .result_compare import ResultComparator, get_overall_status
 
 logger = get_logger(__name__)
 
+[% if enable_feishu_notify or enable_feishu_bitable %]
+from concurrent.futures import ThreadPoolExecutor
+
+# 跨会话限制推送并发数，群通知与多维表格互不等待。
+_push_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feishu-push")
+
+
+def _push_safely(callback, session):
+    try:
+        callback(session)
+    except Exception as exc:
+        logger.warning(f"飞书推送失败: {exc}")
+
+[% endif %]
 
 class TestRunner:
     """CSV 测试执行入口。"""
@@ -185,30 +199,25 @@ class TestRunner:
 [% if enable_feishu_notify or enable_feishu_bitable %]
         # 飞书推送（--feishu-notify / --feishu-bitable）：前端勾选「飞书通知」才执行；
         # 人工停止/中止的测试不推送（结果不完整，推出去也是噪音）；
-        # 后台线程异步写（飞书 API 往返慢，不阻塞测试收尾），失败只记日志
+        # 后台线程池异步写（飞书 API 往返慢，不阻塞测试收尾），失败只记日志
         if notify:
             if session.status not in ("passed", "failed") or session.abort_reason:
                 self._log(session.logs, "测试被人工停止/中止，跳过飞书推送")
             else:
-                import threading as _threading
-
-                def _push_async(s=session):
 [% if enable_feishu_notify %]
-                    try:
-                        from services.feishu_notify import notify_test_report
-                        notify_test_report(s)
-                    except Exception as exc:
-                        logger.warning(f"飞书通知发送失败: {exc}")
+                try:
+                    from services.feishu_notify import notify_test_report
+                    _push_pool.submit(_push_safely, notify_test_report, session)
+                except Exception as exc:
+                    logger.warning(f"飞书通知任务提交失败: {exc}")
 [% endif %]
 [% if enable_feishu_bitable %]
-                    try:
-                        from services.feishu_bitable import write_test_session
-                        write_test_session(s)
-                    except Exception as exc:
-                        logger.warning(f"多维表格上传失败: {exc}")
+                try:
+                    from services.feishu_bitable import write_test_session
+                    _push_pool.submit(_push_safely, write_test_session, session)
+                except Exception as exc:
+                    logger.warning(f"多维表格任务提交失败: {exc}")
 [% endif %]
-
-                _threading.Thread(target=_push_async, daemon=True, name="feishu-push").start()
 [% endif %]
         if self.on_progress:
             self.on_progress(session)

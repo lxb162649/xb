@@ -73,6 +73,7 @@ FEATURE_REGISTRY: dict[str, FeatureSpec] = {
         name="update",
         flag="enable_update",
         description="应用内自动更新（飞书云盘发布 + 版本检查 + 下载安装）",
+        needs_uv_sync=True,
         required_symbols=(
             ("backend/managers/privileged_manager.py", "def run("),
             ("backend/managers/secret_obfuscator.py", "obfuscate_file_plain_secrets"),
@@ -96,12 +97,14 @@ FEATURE_REGISTRY: dict[str, FeatureSpec] = {
         name="feishu-notify",
         flag="enable_feishu_notify",
         description="飞书群通知（webhook 发文字 / 自建应用发文件附件）",
+        needs_uv_sync=True,
         health_endpoint="/api/notify/test",
     ),
     "feishu-bitable": FeatureSpec(
         name="feishu-bitable",
         flag="enable_feishu_bitable",
         description="飞书多维表格上传（自动建字段 / 附件上传 / wiki 链接解析）",
+        needs_uv_sync=True,
         health_endpoint="/api/notify/test",
     ),
 }

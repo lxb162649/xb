@@ -2,6 +2,9 @@ fastapi==0.136.0
 uvicorn==0.44.0
 loguru==0.7.3
 pyyaml==6.0.2
+[% if enable_update or enable_feishu_notify or enable_feishu_bitable %]
+urllib3>=2.2,<3
+[% endif %]
 [% if enable_terminal %]
 websockets==16.1.1
 pywinpty==2.0.15; sys_platform == "win32"
