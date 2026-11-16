@@ -161,7 +161,7 @@ app.whenReady().then(() => {
     backendPid = backend.pid;
     let backendStdout = '';
     const startupTimeout = setTimeout(() => {
-        if (win) return;
+        if (win || backendShutdownStarted) return;
         require('electron').dialog.showErrorBox(
             '应用启动失败',
             '后端启动超时：未在 60 秒内收到启动完成信号。'
@@ -172,6 +172,8 @@ app.whenReady().then(() => {
 
     backend.on('exit', (code, signal) => {
         clearTimeout(startupTimeout);
+        // 主动关闭会结束后端进程树，Windows 因此返回非零退出码也不代表崩溃。
+        if (backendShutdownStarted) return;
         const dialog = require('electron').dialog;
         if (win) {
             dialog.showErrorBox(
@@ -190,6 +192,7 @@ app.whenReady().then(() => {
 
     backend.on('error', (error) => {
         clearTimeout(startupTimeout);
+        if (backendShutdownStarted) return;
         console.error('[Backend] 启动失败:', error);
         require('electron').dialog.showErrorBox(
             '应用启动失败',
@@ -199,6 +202,7 @@ app.whenReady().then(() => {
     });
 
     backend.stdout.on('data', (data) => {
+        if (backendShutdownStarted) return;
         const output = data.toString();
         // 标记串可能被管道拆成多个 chunk，必须累计缓冲后再匹配。
         backendStdout = (backendStdout + output).slice(-16384);
