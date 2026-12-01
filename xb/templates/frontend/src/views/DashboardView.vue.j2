@@ -2,6 +2,9 @@
 /** 数据看板页：通过率统计 / 趋势 / 测试项排行 / 最近记录（聚合历史 result.json，零配置） */
 import { computed, onMounted, ref } from 'vue'
 import { factoryTestApi } from '../services/factoryTestApi'
+import PassRateTrend from '../components/dashboard/PassRateTrend.vue'
+import ItemPassRates from '../components/dashboard/ItemPassRates.vue'
+import '../components/dashboard/rate-charts.css'
 
 const loading = ref(false)
 const data = ref(null)
@@ -28,14 +31,6 @@ const summary = computed(() => data.value?.summary || {})
 const trend = computed(() => data.value?.trend || [])
 const itemStats = computed(() => data.value?.item_stats || [])
 
-// 测试项通过率柱状图：CSV 顺序，滑块拖动窗口（项 ≤ 窗口宽时隐藏滑块）
-const CHART_WINDOW = 20
-const chartStart = ref(0)
-const chartMaxStart = computed(() => Math.max(0, itemStats.value.length - CHART_WINDOW))
-const chartItems = computed(() =>
-  itemStats.value.slice(chartStart.value, chartStart.value + CHART_WINDOW)
-)
-
 // 导出当前筛选条件下的记录
 const exportCsv = () => {
   const qs = new URLSearchParams(
@@ -43,16 +38,6 @@ const exportCsv = () => {
   ).toString()
   window.open(`${import.meta.env.VITE_API_BASE || ''}/api/factory-test/records/export${qs ? `?${qs}` : ''}`)
 }
-const rateClass = (rate) => (rate >= 90 ? 'rate-ok' : rate >= 70 ? 'rate-mid' : 'rate-bad')
-const hoverItem = ref(null)   // 悬停柱子明细
-const tip = ref({ x: 0, y: 0 })   // 浮层位置（相对图表容器）
-
-const trackTip = (e) => {
-  const rect = e.currentTarget.getBoundingClientRect()
-  tip.value = { x: e.clientX - rect.left, y: e.clientY - rect.top }
-}
-const hoverTrend = ref(null)
-
 // 测试记录：筛选/排序/搜索/多选删除/分页
 const records = ref([])
 const recordsLoading = ref(false)
@@ -132,8 +117,6 @@ const load = async () => {
   loading.value = true
   try {
     data.value = await factoryTestApi.getDashboard()
-    chartStart.value = Math.min(chartStart.value, chartMaxStart.value)
-    hoverItem.value = null
   } catch (err) {
     alert(`读取看板数据失败: ${err.message}`)
     console.error(err)
@@ -187,79 +170,9 @@ onMounted(() => { load(); loadRecords() })
             </div>
           </div>
 
-          <!-- 通过率趋势（最近 30 次） -->
-          <div v-if="trend.length" class="block">
-            <h3>通过率趋势（近 {{ trend.length }} 次）</h3>
-            <div class="trend">
-              <div
-                v-for="tr in trend"
-                :key="tr.session_id"
-                class="trend-col"
-                @mouseenter="hoverTrend = tr"
-                @mouseleave="hoverTrend = null"
-              >
-                <div class="trend-bar" :class="tr.status" :style="{ height: `${tr.pass_rate}%` }"></div>
-              </div>
-            </div>
-            <div class="trend-info">
-              <template v-if="hoverTrend">{{ hoverTrend.sn }}　{{ hoverTrend.time }}　{{ statusText(hoverTrend.status) }}　通过率 {{ hoverTrend.pass_rate }}%</template>
-              <template v-else>&nbsp;</template>
-            </div>
-          </div>
-
-          <!-- 测试项通过率：CSV 顺序柱状图，项多时滑块平移窗口 -->
-          <div v-if="itemStats.length" class="block">
-            <h3>测试项通过率<span class="h3-sub">（当前测试表 · 通过次数 ÷ 已判定次数，跳过不计）</span></h3>
-            <div class="chart-wrap" @mousemove="trackTip" @mouseleave="hoverItem = null">
-              <!-- 纵轴：通过率刻度 -->
-              <div class="chart-y-axis">
-                <span v-for="tick in [100, 75, 50, 25, 0]" :key="tick">{{ tick }}%</span>
-              </div>
-              <div class="chart-plot">
-                <!-- 网格线：只覆盖绘图区（柱高量程），刻度即通过率百分比 -->
-                <div class="chart-grid">
-                  <div v-for="tick in [75, 50, 25]" :key="tick" class="gridline" :style="{ bottom: `${tick}%` }"></div>
-                  <div class="baseline"></div>
-                </div>
-                <!-- 柱高严格 = 通过率%；横轴为测试项名称；柱顶标数值 -->
-                <div
-                  v-for="(item, i) in chartItems"
-                  :key="item.id"
-                  class="bar-col"
-                  @mouseenter="hoverItem = { ...item, _i: i }"
-                >
-                  <div class="bar-track">
-                    <span class="bar-value" :style="{ bottom: `calc(${item.pass_rate ?? 0}% + 4px)` }">{{ item.pass_rate == null ? '—' : `${item.pass_rate}%` }}</span>
-                    <div v-if="item.total" class="item-bar" :class="rateClass(item.pass_rate)" :style="{ height: `${item.pass_rate}%` }"></div>
-                  </div>
-                  <span class="bar-label">{{ item.name }}</span>
-                </div>
-                <!-- 悬停浮层：跟随鼠标的明细卡片 -->
-                <div
-                  v-if="hoverItem"
-                  class="chart-tip"
-                  :style="{ left: `${Math.min(tip.x + 14, 560)}px`, top: `${Math.max(tip.y - 10, 4)}px` }"
-                >
-                  <strong>{{ chartStart + hoverItem._i + 1 }}. {{ hoverItem.name }}</strong>
-                  <span>{{ hoverItem.category }}</span>
-                  <div v-if="hoverItem.total" class="tip-rate" :class="rateClass(hoverItem.pass_rate)">通过率 {{ hoverItem.pass_rate }}%（{{ hoverItem.passed }}/{{ hoverItem.total }}）</div>
-                  <div v-else class="tip-rate">暂无已判定样本</div>
-                  <span class="tip-detail">通过 {{ hoverItem.passed }}　失败 {{ hoverItem.failed }}　跳过 {{ hoverItem.skipped }}</span>
-                </div>
-              </div>
-            </div>
-            <div v-if="chartMaxStart > 0" class="chart-slider">
-              <button class="btn btn-xs" type="button" :disabled="chartStart === 0" @click="chartStart--">◄</button>
-              <input
-                v-model.number="chartStart"
-                type="range"
-                min="0"
-                :max="chartMaxStart"
-                class="slider"
-              />
-              <button class="btn btn-xs" type="button" :disabled="chartStart >= chartMaxStart" @click="chartStart++">►</button>
-              <span class="chart-pos">{{ chartStart + 1 }} ~ {{ chartStart + chartItems.length }} / {{ itemStats.length }} 项</span>
-            </div>
+          <div v-if="trend.length || itemStats.length" class="pass-rate-charts">
+            <PassRateTrend v-if="trend.length" :sessions="trend" />
+            <ItemPassRates v-if="itemStats.length" :items="itemStats" />
           </div>
 
           <!-- 测试记录：筛选 / 搜索 / 排序 / 多选删除 / 行内查看 -->
@@ -412,20 +325,6 @@ onMounted(() => { load(); loadRecords() })
 .block { margin-top: 20px; }
 .block h3 { margin: 0 0 10px; font-size: 14px; color: var(--text-h, #101828); }
 
-.trend {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 96px;
-  padding: 8px;
-  border: 1px solid var(--border, #e5e7eb);
-  border-radius: 10px;
-  background: var(--surface-soft, #f8fafc);
-}
-.trend-bar { flex: 1; min-width: 4px; border-radius: 2px 2px 0 0; background: #16a34a; }
-.trend-bar.failed { background: #dc2626; }
-.trend-bar.stopped { background: #d97706; }
-
 .table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .table th, .table td {
   padding: 6px 10px;
@@ -452,144 +351,7 @@ onMounted(() => { load(); loadRecords() })
 .btn-danger { color: #dc2626; }
 .btn-danger:hover:not(:disabled) { border-color: #dc2626; background: rgba(220, 38, 38, 0.06); }
 .cb { width: 28px; text-align: center; }
-.h3-sub { font-size: 11px; font-weight: 400; color: var(--muted, #667085); margin-left: 8px; }
 
-/* 通过率趋势：细柱居中，单条数据也不再是巨型色块 */
-.trend {
-  display: flex;
-  align-items: flex-end;
-  height: 120px;
-  padding: 10px 12px 6px;
-  border: 1px solid var(--border, #e5e7eb);
-  border-radius: 10px;
-  background: var(--surface-soft, #f8fafc);
-}
-.trend-col {
-  flex: 1;
-  height: 100%;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-.trend-bar {
-  width: 100%;
-  max-width: 36px;
-  border-radius: 4px 4px 0 0;
-  transition: filter 0.15s;
-}
-.trend-col:hover .trend-bar { filter: brightness(1.15); }
-.trend-bar.passed { background: linear-gradient(180deg, #34d399, #059669); }
-.trend-bar.failed { background: linear-gradient(180deg, #f87171, #dc2626); }
-.trend-bar.stopped { background: linear-gradient(180deg, #fbbf24, #d97706); }
-.trend-info { min-height: 18px; margin-top: 4px; font-size: 11px; color: var(--muted, #667085); }
-
-/* 测试项通过率：坐标系严格（纵轴刻度 + 网格线 + 基线），柱高=通过率 */
-.chart-wrap {
-  display: flex;
-  gap: 8px;
-  border: 1px solid var(--border, #e5e7eb);
-  border-radius: 10px;
-  background: var(--surface-soft, #f8fafc);
-  padding: 12px 14px 10px 10px;
-}
-.chart-y-axis {
-  height: 176px;          /* 与绘图区同高，刻度与量程严格对齐 */
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  font-size: 10px;
-  color: var(--muted, #94a3b8);
-  text-align: right;
-  min-width: 34px;
-}
-.chart-plot {
-  position: relative;
-  flex: 1;
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-}
-.chart-grid {
-  position: absolute;
-  top: 0; left: 0; right: 0;
-  height: 176px;          /* 只覆盖绘图区，bottom 百分比 = 通过率刻度 */
-  pointer-events: none;
-}
-.gridline {
-  position: absolute;
-  left: 0; right: 0;
-  border-top: 1px dashed rgba(148, 163, 184, 0.28);
-}
-.baseline {
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
-  border-top: 1.5px solid rgba(100, 116, 139, 0.4);
-}
-.bar-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-.bar-track {
-  position: relative;
-  width: 100%;
-  height: 176px;          /* 绘图区：0~100% 的完整量程 */
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-.bar-value {
-  position: absolute;         /* bottom 由模板按柱高计算：calc(通过率% + 4px) */
-  font-size: 10px;
-  color: var(--muted, #667085);
-}
-.item-bar {
-  width: 100%;
-  max-width: 30px;
-  border-radius: 5px 5px 0 0;
-  transition: filter 0.15s, transform 0.15s;
-}
-.item-bar.rate-ok { background: linear-gradient(180deg, #34d399, #059669); }
-.item-bar.rate-mid { background: linear-gradient(180deg, #fbbf24, #d97706); }
-.item-bar.rate-bad { background: linear-gradient(180deg, #f87171, #dc2626); }
-.bar-col:hover .item-bar { filter: brightness(1.12); transform: scaleY(1.01); transform-origin: bottom; }
-.bar-label {
-  margin-top: 6px;
-  writing-mode: vertical-rl;
-  max-height: 58px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 10px;
-  color: var(--muted, #94a3b8);
-  white-space: nowrap;
-}
-.bar-col:hover .bar-label { color: var(--text-h, #101828); }
-
-/* 悬停浮层卡片 */
-.chart-tip {
-  position: absolute;
-  z-index: 10;
-  min-width: 180px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--surface, #fff);
-  border: 1px solid var(--border, #e5e7eb);
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
-  font-size: 12px;
-  color: var(--text, #344054);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  pointer-events: none;
-}
-.chart-tip strong { color: var(--text-h, #101828); font-size: 13px; }
-.chart-tip .tip-rate { font-weight: 700; }
-.chart-tip .tip-rate.rate-ok { color: #059669; background: none; }
-.chart-tip .tip-rate.rate-mid { color: #d97706; background: none; }
-.chart-tip .tip-rate.rate-bad { color: #dc2626; background: none; }
-.chart-tip .tip-detail { color: var(--muted, #667085); font-size: 11px; }
 
 .pager { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .pager-info, .pager-jump, .pager-total { font-size: 12px; color: var(--muted, #667085); }

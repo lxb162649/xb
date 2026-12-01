@@ -1,0 +1,150 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useTrendWindow } from '../../composables/useTrendWindow'
+
+const props = defineProps({ sessions: { type: Array, required: true } })
+const { count, minimum, size, start, end, visible, showAll, goLatest, zoom, wheel,
+  beginDrag, moveDrag, endDrag, navigatorKey } = useTrendWindow(() => props.sessions)
+const selectedId = ref('')
+const plotArea = ref(null)
+const inspecting = ref(false)
+const index = computed(() => {
+  const i = visible.value.findIndex(s => s.session_id === selectedId.value)
+  return i < 0 ? size.value - 1 : i
+})
+const selected = computed(() => visible.value[index.value])
+const points = computed(() => visible.value.map((s, i, all) => ({
+  session: s, x: all.length === 1 ? 50 : i * 100 / (all.length - 1), y: 100 - s.pass_rate,
+})))
+const tip = computed(() => inspecting.value ? points.value[index.value] : null)
+const linePoints = computed(() => points.value.map(p => `${p.x},${p.y}`).join(' '))
+const overviewPoints = computed(() => props.sessions.map((s, i) => `${(i + 0.5) / count.value * 100},${94 - s.pass_rate * 0.88}`).join(' '))
+const bounds = computed(() => ({ '--left': `${100 * start.value / count.value}%`, '--span': `${100 * size.value / count.value}%` }))
+const label = s => ({ passed: '通过', failed: '失败', stopped: '中断' })[s] || '无判定'
+const sn = s => s && s !== 'UNKNOWN' ? s : '未录入 SN'
+
+function inspect(i) {
+  selectedId.value = visible.value[Math.max(0, Math.min(size.value - 1, i))]?.session_id || ''
+  inspecting.value = !!selectedId.value
+}
+function hideTip() { inspecting.value = false }
+function pointAt(event) {
+  const rect = event.currentTarget.getBoundingClientRect()
+  const x = event.clientX - rect.left, y = event.clientY - rect.top
+  const radius = event.pointerType === 'touch' ? 24 : 12
+  let closest = -1, distance = radius
+  for (const [i, p] of points.value.entries()) {
+    const d = Math.hypot(x - p.x * rect.width / 100, y - p.y * rect.height / 100)
+    if (d <= distance) { closest = i; distance = d }
+  }
+  if (closest < 0) hideTip()
+  else inspect(closest)
+}
+function plotDown(event) { pointAt(event); beginDrag(event, 'plot') }
+function plotMove(event) { if (moveDrag(event)) hideTip(); else pointAt(event) }
+function plotLeave(event) { if (event.pointerType !== 'touch') hideTip() }
+function plotCancel(event) { endDrag(event); hideTip() }
+function plotFocus(event) { if (event.currentTarget.matches(':focus-visible')) inspect(index.value) }
+function outside(event) { if (inspecting.value && !plotArea.value?.contains(event.target)) hideTip() }
+function navDown(event) { beginDrag(event, event.target.closest('[data-action]')?.dataset.action || 'track') }
+function latest() { goLatest(); selectedId.value = '' }
+watch(visible, hideTip)
+onMounted(() => document.addEventListener('pointerdown', outside, true))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true))
+</script>
+
+<template>
+  <section v-if="selected" class="rate-panel session-rates" aria-labelledby="session-rates-title">
+    <header class="rate-heading">
+      <h3 id="session-rates-title">通过率趋势 <small>近 {{ sessions.length }} 次</small></h3>
+      <div class="range-tools" v-if="count > 1">
+        <span class="range-label" aria-label="当前可见轮次">{{ start + 1 }}～{{ end }} / {{ count }}</span>
+        <button type="button" title="缩小：显示更多轮次" aria-label="缩小趋势图" :disabled="size === count" @click="zoom(false)">−</button>
+        <button type="button" title="放大：显示更少轮次" aria-label="放大趋势图" :disabled="size <= minimum" @click="zoom(true)">＋</button>
+        <button type="button" title="显示图中全部轮次" :disabled="size === count" @click="showAll">全部</button>
+        <button type="button" title="跳到最新轮次" @click="latest">最新</button>
+      </div>
+    </header>
+    <div class="history-axis">
+      <div class="history-ticks" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
+      <div ref="plotArea" class="history-area">
+        <svg class="history-plot" role="slider" tabindex="0" aria-label="各轮测试通过率折线图，左右键查看，滚轮缩放，拖动平移"
+        :aria-valuemin="start + 1" :aria-valuemax="end" :aria-valuenow="start + index + 1"
+        :aria-valuetext="`${selected.time}，${sn(selected.sn)}，${label(selected.status)}，通过率 ${selected.pass_rate}%`"
+        :aria-describedby="tip ? 'session-rate-detail' : undefined"
+        @pointermove="plotMove" @pointerdown="plotDown" @pointerleave="plotLeave" @pointerup="endDrag" @pointercancel="plotCancel" @lostpointercapture="endDrag" @wheel="wheel($event)"
+        @focus="plotFocus" @blur="hideTip" @keydown.esc="hideTip" @keydown.left.prevent="inspect(index - 1)" @keydown.right.prevent="inspect(index + 1)"
+        @keydown.home.prevent="inspect(0)" @keydown.end.prevent="inspect(size - 1)">
+        <g aria-hidden="true">
+          <line v-for="y in [0,50,100]" :key="y" class="history-rule" x1="0" x2="100%" :y1="`${y}%`" :y2="`${y}%`" />
+          <line v-if="tip" class="history-cursor" :x1="`${tip.x}%`" :x2="`${tip.x}%`" y1="0" y2="100%" />
+          <svg v-if="points.length > 1" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
+            <polyline class="history-line" :points="linePoints" vector-effect="non-scaling-stroke" />
+          </svg>
+          <circle v-for="p in points" :key="p.session.session_id" class="history-point" :class="[p.session.status, { selected: p === tip }]"
+            :cx="`${p.x}%`" :cy="`${p.y}%`" :r="p === tip ? 4.5 : 3" />
+        </g>
+        </svg>
+        <div v-if="tip" id="session-rate-detail" role="tooltip" class="point-tip" :class="{ above: tip.y > 50 }"
+          :style="{ '--tip-x': `${tip.x}%`, '--tip-y': `${tip.y}%` }">
+          <div><time>{{ tip.session.time }}</time><b :class="tip.session.status">{{ label(tip.session.status) }}</b></div>
+          <span>{{ tip.session.sn && tip.session.sn !== 'UNKNOWN' ? `SN：${tip.session.sn}` : '未录入 SN' }}</span>
+          <div><span>通过率</span><strong>{{ tip.session.pass_rate }}%</strong></div>
+        </div>
+      </div>
+      <div class="history-dates" :class="{ single: size === 1 }"><time>{{ visible[0].time }}</time><time v-if="size > 1">{{ visible.at(-1).time }}</time></div>
+      <div v-if="count > minimum" class="range-track" :style="bounds" role="group" aria-label="通过率趋势缩略导航"
+        @pointerdown="navDown" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag" @lostpointercapture="endDrag" @wheel="wheel($event, true)">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline :points="overviewPoints" vector-effect="non-scaling-stroke" /></svg>
+        <button type="button" class="range-window" data-action="move" role="slider" aria-label="平移显示区间" :aria-valuemin="1" :aria-valuemax="count - size + 1"
+          :aria-valuenow="start + 1" :aria-valuetext="`第 ${start + 1} 至 ${end} 轮`" title="拖动选区平移，左右键可逐轮移动" @keydown="navigatorKey($event, 'move')"></button>
+        <button type="button" class="range-grip left" data-action="left" role="slider" aria-label="显示区间起点" aria-valuemin="1" :aria-valuemax="end - minimum + 1"
+          :aria-valuenow="start + 1" :aria-valuetext="`第 ${start + 1} 轮，${visible[0].time}`" title="拖动左手柄缩放" @keydown="navigatorKey($event, 'left')"></button>
+        <button type="button" class="range-grip right" data-action="right" role="slider" aria-label="显示区间终点" :aria-valuemin="start + minimum" :aria-valuemax="count"
+          :aria-valuenow="end" :aria-valuetext="`第 ${end} 轮，${visible.at(-1).time}`" title="拖动右手柄缩放" @keydown="navigatorKey($event, 'right')"></button>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.history-axis { display:grid; grid-template-columns:2.3rem minmax(0,1fr); gap:.35rem .6rem; }
+.history-ticks,.history-dates { display:flex; justify-content:space-between; color:var(--plot-muted); font:.71rem/1.1 var(--mono); }
+.history-ticks { flex-direction:column; align-items:flex-end; }
+.history-dates { grid-column:2; }
+.history-dates.single { justify-content:center; }
+.history-area { position:relative; min-width:0; height:5.6rem; margin:5px 6px; }
+.history-plot { display:block; width:100%; height:100%; overflow:visible; cursor:crosshair; touch-action:pan-y; }
+.point-tip { --tip-width:min(12rem, 100%); position:absolute; z-index:1; width:var(--tip-width);
+  left:clamp(0px, calc(var(--tip-x) - var(--tip-width) / 2), calc(100% - var(--tip-width))); top:var(--tip-y);
+  transform:translateY(.65rem); box-sizing:border-box; padding:.45rem .65rem; border:1px solid var(--plot-rule); border-radius:.4rem;
+  background:var(--plot-surface); color:var(--plot-muted); box-shadow:0 3px 10px color-mix(in srgb, var(--plot-muted) 20%, transparent);
+  font-size:.77rem; line-height:1.45; overflow-wrap:anywhere; pointer-events:none; }
+.point-tip.above { transform:translateY(calc(-100% - .65rem)); }
+.point-tip > div { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; }
+.point-tip time,.point-tip strong { font-variant-numeric:tabular-nums; }
+.point-tip strong { color:var(--text-h); } .point-tip .failed { color:var(--plot-fail); } .point-tip .stopped { color:var(--plot-warn); }
+.history-rule { stroke:var(--plot-rule); stroke-dasharray:3 4; }
+.history-cursor { stroke:var(--plot-bar); stroke-dasharray:2 4; }
+.history-line { fill:none; stroke:var(--plot-accent); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+.history-point { --ink:var(--plot-accent); fill:var(--plot-surface); stroke:var(--ink); stroke-width:2; }
+.history-point.selected { fill:var(--ink); }
+.history-point.failed { --ink:var(--plot-fail); }
+.history-point.stopped { --ink:var(--plot-warn); }
+.range-tools { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; font-size:.8rem; }
+.range-label { font-family:var(--mono); color:var(--plot-muted); margin-right:.2rem; }
+.range-tools button { border:1px solid var(--plot-rule); background:var(--plot-surface); border-radius:.3rem; color:var(--plot-accent); padding:.18rem .5rem; min-width:1.7rem; font:inherit; cursor:pointer; }
+.range-tools button:not(:disabled):hover { background:var(--plot-wash); }
+.range-tools button:disabled { opacity:.45; cursor:default; }
+.range-track { grid-column:2; position:relative; height:1.65rem; margin:.15rem 6px 0; background:var(--plot-fine); border:1px solid var(--plot-rule); border-radius:3px; touch-action:none; user-select:none; cursor:pointer; }
+.range-track svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.range-track polyline { fill:none; stroke:var(--plot-bar); stroke-width:1.5; }
+.range-track button { position:absolute; top:0; bottom:0; margin:0; padding:0; }
+.range-window { left:var(--left); width:var(--span); background:color-mix(in srgb, var(--plot-accent) 12%, transparent); border:1px solid var(--plot-accent); border-radius:2px; cursor:grab; }
+.range-window:active,.history-plot:active { cursor:grabbing; }
+.range-grip { width:18px; background:transparent; border:0; cursor:ew-resize; }
+.range-grip.left { left:var(--left); transform:translateX(calc(4px - 100%)); }
+.range-grip.right { left:calc(var(--left) + var(--span)); transform:translateX(-4px); }
+.range-grip::after { content:''; position:absolute; top:1px; bottom:1px; width:5px; border-radius:2px; background:var(--plot-accent); }
+.range-grip.left::after { right:1px; } .range-grip.right::after { left:1px; }
+</style>

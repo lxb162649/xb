@@ -1,0 +1,80 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+
+const props = defineProps({ items: { type: Array, required: true } })
+const failuresOnly = ref(false), start = ref(0), detailId = ref(null)
+const filtered = computed(() => failuresOnly.value ? props.items.filter(i => i.failed > 0) : props.items)
+const windowSize = 20
+const maxStart = computed(() => Math.max(0, filtered.value.length - windowSize))
+const windowItems = computed(() => filtered.value.slice(start.value, start.value + windowSize))
+const groups = computed(() => {
+  const rows = windowItems.value
+  if (rows.length <= 8) return [rows]
+  const mid = Math.ceil(rows.length / 2)
+  return [rows.slice(0, mid), rows.slice(mid)]
+})
+const detail = computed(() => windowItems.value.find(i => i.id === detailId.value))
+watch(maxStart, max => { start.value = Math.min(max, start.value) })
+watch(failuresOnly, () => { start.value = 0; detailId.value = null })
+const grade = rate => rate == null ? 'untested' : rate < 70 ? 'low' : rate < 90 ? 'medium' : ''
+const counts = item => `${item.category} · ${item.name}：通过 ${item.passed}，失败 ${item.failed}，跳过 ${item.skipped}`
+</script>
+
+<template>
+  <section class="rate-panel item-rates" aria-labelledby="item-rates-title">
+    <header class="rate-heading">
+      <h3 id="item-rates-title">测试项通过率 <small>{{ items.length }} 项</small></h3>
+      <label class="failure-toggle"><input type="checkbox" v-model="failuresOnly">只看有失败的项</label>
+    </header>
+    <p v-if="!filtered.length" class="rate-note" role="status">{{ failuresOnly ? '没有包含失败判定的测试项。' : '当前测试表没有可见项目。' }}</p>
+    <div v-else class="rate-tables" :class="{ split: groups.length > 1 }">
+      <table v-for="(group, n) in groups" :key="n" :aria-label="`测试项 ${start + n * groups[0].length + 1} 至 ${start + n * groups[0].length + group.length}`">
+        <thead><tr><th scope="col">测试项目</th><th scope="col">通过 / 已判定</th><th scope="col">通过率</th></tr></thead>
+        <tbody><tr v-for="item in group" :key="item.id" :class="grade(item.pass_rate)" @mouseenter="detailId = item.id">
+          <th scope="row"><button type="button" class="item-name" :title="counts(item)" @focus="detailId = item.id" @click="detailId = item.id">{{ item.name }}</button></th>
+          <td class="counts">{{ item.passed }} / {{ item.total }}</td>
+          <td><div class="rate-visual"><span v-if="item.pass_rate != null" class="rate-track" aria-hidden="true"><i :style="{ width: `${item.pass_rate}%` }"></i></span>
+            <strong>{{ item.pass_rate == null ? '—' : `${item.pass_rate}%` }}</strong></div></td>
+        </tr></tbody>
+      </table>
+    </div>
+    <footer class="item-footer">
+      <p class="rate-note">{{ detail ? counts(detail) : '通过率 = 通过 ÷（通过 + 失败）。跳过不计，未测显示为 —。' }}</p>
+      <div v-if="maxStart" class="item-window">
+        <button aria-label="向前移动一个测试项" :disabled="start === 0" @click="start--">◄</button>
+        <input type="range" aria-label="移动测试项显示窗口" min="0" :max="maxStart" v-model.number="start">
+        <button aria-label="向后移动一个测试项" :disabled="start >= maxStart" @click="start++">►</button>
+        <span>{{ start + 1 }}–{{ start + windowItems.length }} / {{ filtered.length }}</span>
+      </div>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.failure-toggle { display:inline-flex; align-items:center; gap:.35rem; color:var(--plot-muted); font-size:.8rem; cursor:pointer; }
+.failure-toggle input,.item-window input { accent-color:var(--plot-accent); }
+.failure-toggle input { margin:0; }
+.rate-tables { display:grid; gap:0 1.75rem; }
+.rate-tables.split { grid-template-columns:repeat(2,minmax(0,1fr)); }
+table { width:100%; table-layout:fixed; border-collapse:collapse; }
+th,td { text-align:right; padding:.27rem .15rem; }
+th:first-child { width:49%; text-align:left; }
+th:nth-child(2) { width:24%; }
+thead th { border-bottom:1px solid var(--plot-rule); color:var(--plot-muted); font-size:.74rem; font-weight:500; }
+tbody tr { --ink:var(--plot-bar); border-bottom:1px solid var(--plot-fine); }
+tbody tr:focus-within,tbody tr:hover { background:var(--plot-wash); }
+tbody tr.low { --ink:var(--plot-fail); } tbody tr.medium { --ink:var(--plot-warn); }
+.item-name { color:var(--text-h); background:transparent; border:0; padding:.1rem 0; font:500 .83rem/1.4 var(--sans); text-align:left; overflow-wrap:anywhere; cursor:pointer; }
+.counts,.rate-visual strong { font:.78rem/1.3 var(--mono); font-variant-numeric:tabular-nums; }
+.counts,.untested strong { color:var(--plot-muted); }
+.rate-visual { display:flex; align-items:center; justify-content:flex-end; gap:.4rem; }
+.rate-visual strong { min-width:5.5ch; font-weight:650; }
+.rate-track { flex:1; max-width:4.2rem; height:4px; background:var(--plot-fine); border-radius:2px; }
+.rate-track i { display:block; height:100%; border-radius:inherit; background:var(--ink); }
+.item-footer,.item-window { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; }
+.item-footer { justify-content:space-between; margin-top:.65rem; }
+.rate-note,.item-window { margin:0; font-size:.75rem; color:var(--plot-muted); }
+.item-window button { border:1px solid var(--plot-rule); border-radius:.25rem; background:transparent; color:var(--text-h); cursor:pointer; }
+.item-window button:disabled { opacity:.45; cursor:default; }
+@container rate-charts (max-width: 48rem) { .rate-tables.split { grid-template-columns:1fr; gap:.65rem; } }
+</style>

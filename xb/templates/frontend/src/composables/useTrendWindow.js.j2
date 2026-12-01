@@ -1,0 +1,121 @@
+import { computed, ref } from 'vue'
+
+const RECENT = 8
+const STORAGE_KEY = 'dashboard.passRate.window.v1'
+const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
+
+function readView() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY))
+    if (saved && (saved.size === null || (Number.isSafeInteger(saved.size) && saved.size >= 2))
+        && (saved.first === null || typeof saved.first === 'string')) return saved
+  } catch { /* 存储不可用时仍可操作本轮图表。 */ }
+  return { size: RECENT, first: null }
+}
+
+// [start, end) 为全图索引。记住会话 ID 而非行号，新增或清理归档时窗口仍能对齐。
+export function useTrendWindow(sessions) {
+  const view = ref(readView())
+  const count = computed(() => sessions().length)
+  const minimum = computed(() => Math.min(2, count.value))
+  const size = computed(() => clamp(view.value.size ?? count.value, minimum.value, count.value))
+  const start = computed(() => {
+    const lastStart = count.value - size.value
+    if (view.value.first === null) return lastStart
+    return clamp(sessions().findIndex(s => s.session_id === view.value.first), 0, lastStart)
+  })
+  const end = computed(() => start.value + size.value)
+  const visible = computed(() => sessions().slice(start.value, end.value))
+
+  function setWindow(left, span) {
+    const n = count.value
+    if (!n) return
+    span = clamp(Math.round(span), minimum.value, n)
+    left = clamp(Math.round(left), 0, n - span)
+    const next = { size: span === n ? null : span, first: left + span === n ? null : sessions()[left].session_id }
+    if (next.size === view.value.size && next.first === view.value.first) return
+    view.value = next
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch { /* 保留内存中的窗口。 */ }
+  }
+  function showAll() { setWindow(0, count.value) }
+  function goLatest() {
+    const span = size.value === count.value ? Math.min(RECENT, count.value) : size.value
+    setWindow(count.value - span, span)
+  }
+
+  function zoom(inward, ratio = 0.5) {
+    const step = Math.max(1, Math.round(size.value / 4))
+    const span = clamp(size.value + (inward ? -step : step), minimum.value, count.value)
+    if (span === size.value) return false
+    setWindow(start.value + ratio * (size.value - span), span)
+    return true
+  }
+  function wheel(event, overview = false) {
+    if (!event.deltaY || event.ctrlKey || event.metaKey || drag) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    const ratio = overview || !rect.width ? 0.5 : clamp((event.clientX - rect.left) / rect.width, 0, 1)
+    if (zoom(event.deltaY < 0, ratio)) event.preventDefault()
+  }
+
+  let drag = null
+  function beginDrag(event, action) {
+    if (drag || event.button !== 0 || !event.isPrimary || count.value <= minimum.value) return
+    const el = event.currentTarget
+    const rect = el.getBoundingClientRect()
+    if (!rect.width) return
+    if (action === 'track') {
+      setWindow((event.clientX - rect.left) / rect.width * count.value - size.value / 2, size.value)
+      action = 'move'
+    }
+    // 只相对按下时的位置取整，慢速拖动不丢失未满一个数据点的位移。
+    drag = { id: event.pointerId, el, action, x: event.clientX, width: rect.width,
+      left: start.value, right: end.value, data: sessions() }
+    el.setPointerCapture(event.pointerId)
+  }
+  function endDrag(event) {
+    if (drag?.id !== event.pointerId) return
+    const { el, id } = drag
+    drag = null
+    if (el.hasPointerCapture(id)) el.releasePointerCapture(id)
+  }
+  function moveDrag(event) {
+    if (!drag) return false
+    if (drag.id !== event.pointerId) return true
+    if (drag.data !== sessions()) { endDrag(event); return true }
+    const { action, x, width, left, right } = drag
+    const span = right - left
+    const step = Math.round((event.clientX - x) / width * (action === 'plot' ? span - 1 : count.value))
+    if (action === 'left') {
+      const next = clamp(left + step, 0, right - minimum.value)
+      setWindow(next, right - next)
+    } else if (action === 'right') {
+      setWindow(left, clamp(right + step, left + minimum.value, count.value) - left)
+    } else {
+      setWindow(left + (action === 'plot' ? -step : step), span)
+    }
+    return true
+  }
+
+  function navigatorKey(event, action) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const min = action === 'right' ? start.value + minimum.value : 0
+    const max = action === 'right' ? count.value : action === 'left' ? end.value - minimum.value : count.value - size.value
+    let value = action === 'right' ? end.value : start.value
+    const step = event.shiftKey ? 5 : 1
+    switch (event.key) {
+      case 'ArrowLeft': value -= step; break
+      case 'ArrowRight': value += step; break
+      case 'Home': value = min; break
+      case 'End': value = max; break
+      default: return
+    }
+    event.preventDefault()
+    value = clamp(value, min, max)
+    if (action === 'left') setWindow(value, end.value - value)
+    else if (action === 'right') setWindow(start.value, value - start.value)
+    else setWindow(value, size.value)
+  }
+
+  return { count, minimum, size, start, end, visible, showAll, goLatest, zoom, wheel,
+    beginDrag, moveDrag, endDrag, navigatorKey }
+}

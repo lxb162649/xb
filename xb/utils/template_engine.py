@@ -429,6 +429,17 @@ class TemplateEngine:
                 views_dir / "DashboardView.vue",
                 context,
             )
+            dashboard_dir = components_dir / "dashboard"
+            dashboard_dir.mkdir(exist_ok=True)
+            for name in ("PassRateTrend.vue", "ItemPassRates.vue", "rate-charts.css"):
+                self._render_template(
+                    f"frontend/src/components/dashboard/{name}.j2", dashboard_dir / name, context
+                )
+            self._render_template(
+                "frontend/src/composables/useTrendWindow.js.j2",
+                composables_dir / "useTrendWindow.js",
+                context,
+            )
             for name in (
                 "CsvEditor",
                 "ManualConfirmBanner",

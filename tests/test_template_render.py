@@ -1010,6 +1010,10 @@ def test_csv_test_assets(tmp_path):
         "frontend/src/services/factoryTestApi.js",
         "frontend/src/components/factory_test/CsvEditor.vue",
         "frontend/src/views/DashboardView.vue",
+        "frontend/src/components/dashboard/PassRateTrend.vue",
+        "frontend/src/components/dashboard/ItemPassRates.vue",
+        "frontend/src/components/dashboard/rate-charts.css",
+        "frontend/src/composables/useTrendWindow.js",
         "frontend/src/components/factory_test/ManualConfirmBanner.vue",
         "frontend/src/components/factory_test/TestGroupTable.vue",
         "frontend/src/components/factory_test/TestLogPanel.vue",
@@ -1040,6 +1044,8 @@ def test_csv_test_assets(tmp_path):
     # 非 csv-test 项目保持原样：首页在、无看板
     plain = _render(tmp_path / "plain", False, False)
     assert (plain / "frontend" / "src" / "components" / "DashboardHome.vue").exists()
+    assert not (plain / "frontend/src/components/dashboard").exists()
+    assert not (plain / "frontend/src/composables/useTrendWindow.js").exists()
     plain_app = (plain / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")
     assert "'home'" in plain_app and "'dashboard'" not in plain_app
     app_vue = (target / "frontend" / "src" / "App.vue").read_text(encoding="utf-8")

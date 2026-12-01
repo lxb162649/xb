@@ -1,0 +1,15 @@
+.pass-rate-charts {
+  --plot-surface:#fff; --plot-muted:#535d72; --plot-rule:#d4d8e4; --plot-fine:#e7e9f1;
+  --plot-bar:#7b83bc; --plot-accent:#494aaa; --plot-fail:#ad3936; --plot-warn:#93601d; --plot-wash:#eeeff9;
+  container:rate-charts / inline-size; display:grid; gap:.8rem; margin-top:1.15rem;
+}
+:root[data-theme='dark'] .pass-rate-charts {
+  --plot-surface:#1c202d; --plot-muted:#b0b7cb; --plot-rule:#454b60; --plot-fine:#34394b;
+  --plot-bar:#929adb; --plot-accent:#b6b4ff; --plot-fail:#ff9990; --plot-warn:#e4bf7c; --plot-wash:#2e3047;
+}
+.pass-rate-charts .rate-panel { min-width:0; padding:1rem 1.15rem; border:1px solid var(--plot-rule); border-radius:.65rem; background:var(--plot-surface); color:var(--text-h); }
+.pass-rate-charts .rate-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.35rem .8rem; margin-bottom:.75rem; }
+.pass-rate-charts .rate-heading h3 { display:flex; align-items:baseline; gap:.55rem; margin:0; font-size:1rem; font-weight:650; }
+.pass-rate-charts .rate-heading small { color:var(--plot-muted); font-size:.76rem; font-weight:400; }
+.pass-rate-charts :focus-visible { outline:2px solid var(--plot-accent); outline-offset:2px; }
+@container rate-charts (max-width: 32rem) { .pass-rate-charts .rate-panel { padding:.8rem; } }
