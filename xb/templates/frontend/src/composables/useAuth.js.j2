@@ -5,24 +5,30 @@ const BASE = import.meta.env.VITE_API_BASE || ''
 
 const user = ref(null)          // null=未登录 {open_id, name, en_name, has_avatar}
 const loaded = ref(false)
+const loadFailed = ref(false)
 const required = ref(false)     // 服务端 auth.required（强制登录模式）
 const feishuEnabled = ref(false)
 const kicked = ref(false)       // 被挤下线（账号在别处登录导致本会话被吊销）
 
 async function load() {
+  loadFailed.value = false
   try {
     const r = await fetch(`${BASE}/api/auth/me`)
-    const d = r.ok ? await r.json() : {}
-    required.value = !!d.required
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const d = await r.json()
+    if (typeof d.required !== 'boolean' || typeof d.logged_in !== 'boolean') {
+      throw new Error('登录状态响应无效')
+    }
+    required.value = d.required
     feishuEnabled.value = !!d.feishu_enabled
     const nowUser = d.logged_in ? d.user : null
     // 被挤下线检测：之前有会话、现在失效 → 标记 kicked（登录墙显示"已在别处登录"）
     if (user.value && !nowUser) kicked.value = true
     user.value = nowUser
-  } catch {
-    // 网络异常不改登录态（避免抖动误踢）
-  } finally {
     loaded.value = true
+  } catch {
+    // 首次失败留在入口重试；轮询失败保留上次确认的会话。
+    if (!loaded.value) loadFailed.value = true
   }
 }
 
@@ -48,5 +54,5 @@ async function logout() {
 }
 
 export function useAuth() {
-  return { user, loaded, required, feishuEnabled, kicked, load, login, logout, startPoll }
+  return { user, loaded, loadFailed, required, feishuEnabled, kicked, load, login, logout, startPoll }
 }

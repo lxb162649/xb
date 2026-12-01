@@ -50,7 +50,10 @@ async function testNotify(kind) {
 [% endif %]
 [% if enable_feishu_auth %]
 
-const { user: authUser, loaded: authLoaded, required: authRequired, kicked, load: loadAuth, login, logout, startPoll } = useAuth()
+const {
+  user: authUser, loaded: authLoaded, loadFailed: authLoadFailed, required: authRequired,
+  kicked, load: loadAuth, login, logout, startPoll,
+} = useAuth()
 const apiBase = import.meta.env.VITE_API_BASE || ''
 const showUserCard = ref(false)
 const profile = ref({})   // 通讯录名片（职务/部门/邮箱等，权限未开通的字段为空不显示）
@@ -94,8 +97,14 @@ const openSettings = () => {
 
 <template>
 [% if enable_feishu_auth %]
-  <!-- 强制登录墙：auth.required 且未登录时只渲染登录卡片（应用完全不挂载，避免 401 噪音） -->
-  <div v-if="authRequired && authLoaded && !authUser" class="login-wall">
+  <!-- 登录策略来自 /api/auth/me；确认前不挂载会请求业务接口的组件。 -->
+  <div v-if="!authLoaded" class="login-wall">
+    <div class="login-card">
+      <p role="status">{{ authLoadFailed ? '无法确认登录状态，请检查服务连接后重试。' : '正在确认登录状态…' }}</p>
+      <button v-if="authLoadFailed" class="login-btn" @click="loadAuth">重试</button>
+    </div>
+  </div>
+  <div v-else-if="authRequired && !authUser" class="login-wall">
     <div class="login-card">
       <div class="brand-mark"><img src="/app-icon.png" alt="" onerror="this.style.display='none'" /></div>
       <h2>{{ kicked ? '⚠ 账号已在别处登录' : '[[ display_name ]]' }}</h2>
@@ -142,8 +151,8 @@ const openSettings = () => {
         <RefreshButton @refresh="handleRefresh" />
 [% if enable_feishu_auth %]
         <!-- 飞书登录状态（未登录显示登录按钮，已登录显示头像/姓名，点击弹出个人信息卡片） -->
-        <button v-if="authLoaded && !authUser" class="login-btn" @click="login">飞书登录</button>
-        <div v-else-if="authUser" class="user-menu">
+        <button v-if="!authUser" class="login-btn" @click="login">飞书登录</button>
+        <div v-else class="user-menu">
           <div class="user-chip" :title="authUser.name" @click.stop="toggleUserCard">
             <img v-if="authUser.has_avatar" :src="`${apiBase}/api/auth/avatar`" class="avatar" alt="" />
             <span class="uname">{{ authUser.name || authUser.en_name }}</span>
