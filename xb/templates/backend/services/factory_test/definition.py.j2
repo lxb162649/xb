@@ -7,6 +7,7 @@ CSV 列：分组,测试功能,测试方法,判断PASS标准,指令键,夹具,是
 - 是否单独测试=是：只执行勾选项（可多选，前端勾选即时保存）
 """
 import csv
+import hashlib
 import re
 import shutil
 
@@ -129,4 +130,4 @@ class TestDefinition:
     @staticmethod
     def _slug(value: str) -> str:
         slug = re.sub(r"[^0-9A-Za-z]+", "-", value).strip("-").lower()
-        return slug or f"group-{abs(hash(value))}"
+        return slug or "group-" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]

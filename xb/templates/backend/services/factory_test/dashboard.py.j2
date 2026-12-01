@@ -8,6 +8,8 @@ import json
 from datetime import datetime
 
 from managers import get_logger, path_manager
+from schemas.factory_test import TestItem
+from .definition import TestDefinition
 
 logger = get_logger(__name__)
 
@@ -22,7 +24,7 @@ class DashboardService:
         return {
             "summary": self._summary(records),
             "trend": self._trend(records),
-            "item_stats": self._item_stats(records),
+            "item_stats": self._item_stats(records, TestDefinition().get_plan().items),
         }
 
     # ---- 数据加载 ----
@@ -31,32 +33,38 @@ class DashboardService:
         if not reports_dir.exists():
             return []
         records = []
-        # 目录名即 session_id（sn_YYYYMMDD_HHMMSS），按时间倒序取最近 N 个
-        session_dirs = sorted(
-            (d for d in reports_dir.iterdir() if d.is_dir()),
-            key=lambda d: d.name,
+        # 用目录名末尾的测试时间排序，避免不同 SN 的字典序影响取样。
+        result_files = sorted(
+            reports_dir.glob("*/result.json"),
+            key=lambda f: (self._session_datetime(f.parent.name) or datetime.min, f.parent.name),
             reverse=True,
-        )[:MAX_SESSIONS]
-        for session_dir in session_dirs:
-            result_file = session_dir / "result.json"
-            if not result_file.exists():
-                continue   # 老会话没有结构化结果，跳过
+        )
+        for result_file in result_files:
             try:
-                records.append(json.loads(result_file.read_text(encoding="utf-8")))
-            except (json.JSONDecodeError, OSError) as e:
+                record = json.loads(result_file.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
                 logger.warning(f"看板数据读取失败 {result_file.name}: {e}")
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+                if len(records) == MAX_SESSIONS:
+                    break
         return records
 
     @staticmethod
-    def _session_time(record: dict) -> str:
-        """session_id 里的时间戳转可读时间。"""
-        parts = record.get("session_id", "").rsplit("_", 2)
+    def _session_datetime(session_id: str) -> datetime | None:
+        parts = session_id.rsplit("_", 2)
         if len(parts) != 3:
-            return ""
+            return None
         try:
-            return datetime.strptime(parts[1] + parts[2], "%Y%m%d%H%M%S").strftime("%m-%d %H:%M")
+            return datetime.strptime(parts[1] + parts[2], "%Y%m%d%H%M%S")
         except ValueError:
-            return ""
+            return None
+
+    @classmethod
+    def _session_time(cls, record: dict) -> str:
+        stamp = cls._session_datetime(record.get("session_id", ""))
+        return stamp.strftime("%m-%d %H:%M") if stamp else ""
 
     # ---- 统计卡片 ----
     @staticmethod
@@ -76,7 +84,7 @@ class DashboardService:
     # ---- 趋势（按时间正序，供柱状图） ----
     def _trend(self, records: list[dict]) -> list[dict]:
         trend = []
-        for r in reversed(records[-30:]):   # 最近 30 次，按时间正序
+        for r in reversed(records[:30]):   # 最近 30 次，按时间正序
             summary = r.get("summary") or {}
             total = summary.get("total", 0)
             trend.append({
@@ -90,28 +98,40 @@ class DashboardService:
 
     # ---- 测试项通过率（保持 CSV 计划顺序，看板柱状图按窗口滑块浏览） ----
     @staticmethod
-    def _item_stats(records: list[dict]) -> list[dict]:
-        stats: dict[str, dict] = {}
-        for r in reversed(records):   # 按时间正序遍历，首次出现顺序 = CSV 顺序
-            for item in r.get("items") or []:
-                if item.get("status") == "skipped":
+    def _item_stats(records: list[dict], plan_items: list[TestItem]) -> list[dict]:
+        # 行号只在单次执行中定位测试步骤，不能用于关联历史归档。
+        stats = {}
+        legacy = {}
+        for item in plan_items:
+            label = (item.category.strip(), item.name.strip())
+            key = (*label, item.command_key.strip())
+            # 旧报告没有指令键。同组同名若对应多个指令（含隐藏项），不猜测归属。
+            if label not in legacy:
+                legacy[label] = key
+            elif legacy[label] != key:
+                legacy[label] = None
+            if item.hidden or key in stats:
+                continue
+            stats[key] = {
+                "id": json.dumps(key, ensure_ascii=False, separators=(",", ":")),
+                "category": label[0], "name": label[1], "passed": 0, "failed": 0, "skipped": 0,
+            }
+
+        for record in records:
+            for item in record.get("items") or []:
+                status = item.get("status")
+                if status not in ("passed", "failed", "skipped"):
                     continue
-                entry = stats.setdefault(item["id"], {
-                    "id": item["id"],
-                    "name": item.get("name", ""),
-                    "category": item.get("category", ""),
-                    "total": 0, "passed": 0, "failed": 0,
-                })
-                entry["total"] += 1
-                if item.get("status") == "passed":
-                    entry["passed"] += 1
-                elif item.get("status") == "failed":
-                    entry["failed"] += 1
-        result = []
-        for entry in stats.values():   # dict 保持插入顺序（首次出现 = CSV 顺序）
-            entry["pass_rate"] = round(entry["passed"] / entry["total"] * 100, 1) if entry["total"] else 0.0
-            result.append(entry)
-        return result
+                label = ((item.get("category") or "").strip(), (item.get("name") or "").strip())
+                key = (*label, (item["command_key"] or "").strip()) if "command_key" in item else legacy.get(label)
+                if key in stats:
+                    stats[key][status] += 1
+
+        for entry in stats.values():
+            total = entry["passed"] + entry["failed"]
+            entry["total"] = total
+            entry["pass_rate"] = round(entry["passed"] / total * 100, 1) if total else None
+        return list(stats.values())   # 当前启用且可见的项目，按 CSV 顺序排列
 
 
 dashboard_service = DashboardService()

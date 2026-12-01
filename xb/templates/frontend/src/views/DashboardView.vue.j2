@@ -132,6 +132,8 @@ const load = async () => {
   loading.value = true
   try {
     data.value = await factoryTestApi.getDashboard()
+    chartStart.value = Math.min(chartStart.value, chartMaxStart.value)
+    hoverItem.value = null
   } catch (err) {
     alert(`读取看板数据失败: ${err.message}`)
     console.error(err)
@@ -207,7 +209,7 @@ onMounted(() => { load(); loadRecords() })
 
           <!-- 测试项通过率：CSV 顺序柱状图，项多时滑块平移窗口 -->
           <div v-if="itemStats.length" class="block">
-            <h3>测试项通过率<span class="h3-sub">（按 CSV 顺序，绿≥90% / 黄≥70% / 红&lt;70%）</span></h3>
+            <h3>测试项通过率<span class="h3-sub">（当前测试表 · 通过次数 ÷ 已判定次数，跳过不计）</span></h3>
             <div class="chart-wrap" @mousemove="trackTip" @mouseleave="hoverItem = null">
               <!-- 纵轴：通过率刻度 -->
               <div class="chart-y-axis">
@@ -227,8 +229,8 @@ onMounted(() => { load(); loadRecords() })
                   @mouseenter="hoverItem = { ...item, _i: i }"
                 >
                   <div class="bar-track">
-                    <span class="bar-value" :style="{ bottom: `calc(${item.pass_rate}% + 4px)` }">{{ item.pass_rate }}</span>
-                    <div class="item-bar" :class="rateClass(item.pass_rate)" :style="{ height: `${item.pass_rate}%` }"></div>
+                    <span class="bar-value" :style="{ bottom: `calc(${item.pass_rate ?? 0}% + 4px)` }">{{ item.pass_rate == null ? '—' : `${item.pass_rate}%` }}</span>
+                    <div v-if="item.total" class="item-bar" :class="rateClass(item.pass_rate)" :style="{ height: `${item.pass_rate}%` }"></div>
                   </div>
                   <span class="bar-label">{{ item.name }}</span>
                 </div>
@@ -240,8 +242,9 @@ onMounted(() => { load(); loadRecords() })
                 >
                   <strong>{{ chartStart + hoverItem._i + 1 }}. {{ hoverItem.name }}</strong>
                   <span>{{ hoverItem.category }}</span>
-                  <div class="tip-rate" :class="rateClass(hoverItem.pass_rate)">通过率 {{ hoverItem.pass_rate }}%</div>
-                  <span class="tip-detail">通过 {{ hoverItem.passed }} / {{ hoverItem.total }}　失败 {{ hoverItem.failed }}</span>
+                  <div v-if="hoverItem.total" class="tip-rate" :class="rateClass(hoverItem.pass_rate)">通过率 {{ hoverItem.pass_rate }}%（{{ hoverItem.passed }}/{{ hoverItem.total }}）</div>
+                  <div v-else class="tip-rate">暂无已判定样本</div>
+                  <span class="tip-detail">通过 {{ hoverItem.passed }}　失败 {{ hoverItem.failed }}　跳过 {{ hoverItem.skipped }}</span>
                 </div>
               </div>
             </div>
